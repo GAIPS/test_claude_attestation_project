@@ -8,7 +8,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix: { group: [test_recorder, test_run.Isolation, test_run.Collection, test_run.ClaudeCode] }
+      matrix: { group: [test_recorder, test_run.Isolation, test_run.Collection, test_run.ClaudeCode, test_verify] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }

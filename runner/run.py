@@ -2,13 +2,14 @@
 """run: one certified agent run on a trusted runner.
 
   CLAUDE_CODE_OAUTH_TOKEN=... run.py --base CHECKOUT --prompt FILE --model haiku --out DIR
-                                     [--resume SESSION.jsonl --session ID]
+                                     [--previous OUT_OF_THE_EARLIER_RUN]
 
 Starts the recorder (this process, outside the container), runs Claude Code in a container with no
 network and no credential, then collects the result. Nothing the agent leaves behind is executed:
 files leave the container as a tar, and git runs with its own clean repository.
 
-OUT gets statement.json (what is attested), result.patch, session.jsonl and record/*.json.
+With --previous the run starts from exactly the tree the earlier run produced and resumes its session.
+OUT gets statement.json (what is attested), result.patch (from the origin commit), session.jsonl and record/*.json.
 """
 import argparse, base64, hashlib, io, json, os, re, subprocess, sys, tarfile, tempfile, threading, uuid
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -104,12 +105,30 @@ def assert_no_token(out, token):
                 raise SystemExit(f'STOP: the login token appears in {f}; nothing is published')
 
 
-def run(base, prompt, model, out, token, session=None, session_id=None, timeout=2700,
+def load_previous(d):
+    """The earlier run's files. Only consistency is checked here; the verifier checks who signed them."""
+    raw = read(os.path.join(d, 'statement.json')); st = json.loads(raw)
+    patch, session = read(os.path.join(d, 'result.patch')), read(os.path.join(d, 'session.jsonl'))
+    if sha256(patch) != st['result']['patch_sha256'] or sha256(session) != st['session']['sha256']:
+        raise SystemExit('the earlier run does not match its statement')
+    if not re.fullmatch('[0-9a-f]{40}', st['origin']['commit']): raise SystemExit('bad origin commit')
+    return sha256(raw), st, patch, session
+
+
+def apply_tree(gitdir, commit, patch, index):
+    """The tree of commit + patch, made without touching any file."""
+    env = {**os.environ, 'GIT_INDEX_FILE': index, 'GIT_DIR': gitdir, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
+    sh('git', 'read-tree', commit, env=env)
+    if patch: sh('git', 'apply', '--cached', '--binary', '--whitespace=nowarn', '-', env=env, input=patch)
+    return sh('git', 'write-tree', env=env).decode().strip()
+
+
+def run(base, prompt, model, out, token, previous=None, timeout=2700,
         connect=recorder.tls_connection, command=None, image=None):
     """command/connect/image are for the tests; main() never sets them."""
     if model not in MODELS: raise SystemExit(f'model must be one of {", ".join(MODELS)}')
-    if (session is None) != (session_id is None): raise SystemExit('resuming needs the session file and its id')
-    sid = str(uuid.UUID(session_id)) if session_id else str(uuid.uuid4())
+    prev_sha, prev, prev_patch, session = load_previous(previous) if previous else (None, None, None, None)
+    sid = str(uuid.UUID(prev['session']['id'])) if prev else str(uuid.uuid4())
     os.makedirs(out)
     recdir = os.path.join(out, 'record')
     image = image or build_image()
@@ -117,11 +136,18 @@ def run(base, prompt, model, out, token, session=None, session_id=None, timeout=
         sockdir, clean, tree = (os.path.join(tmp, x) for x in ('sock', 'clean.git', 'tree'))
         os.mkdir(sockdir); os.chmod(sockdir, 0o755); os.mkdir(tree)
         sh('git', 'clone', '--quiet', '--bare', '--no-hardlinks', base, clean)
-        start = sh('git', '-C', base, 'rev-parse', 'HEAD').decode().strip()
-        start_tree = git(clean, 'rev-parse', start + '^{tree}').decode().strip()
+        origin = prev['origin']['commit'] if prev else sh('git', '-C', base, 'rev-parse', 'HEAD').decode().strip()
+        origin_tree = git(clean, 'rev-parse', origin + '^{tree}').decode().strip()
+        start, start_tree = origin, origin_tree
+        if prev:
+            start_tree = apply_tree(clean, origin, prev_patch, os.path.join(tmp, 'index'))
+            if start_tree != prev['result']['tree']: raise SystemExit('the earlier patch does not give its result')
+            start = sh('git', '-C', clean, '-c', 'user.name=agent', '-c', 'user.email=agent@localhost',
+                       'commit-tree', start_tree, '-p', origin, '-m', 'earlier certified runs').decode().strip()
+        git(clean, 'update-ref', 'refs/heads/certified-start', start)
         work = os.path.join(tmp, 'work')
-        sh('git', 'clone', '--quiet', '--no-hardlinks', clean, work)
-        sh('git', '-C', work, 'checkout', '--quiet', '-B', 'agent', start)
+        sh('git', 'clone', '--quiet', '--no-hardlinks', '--single-branch', '--no-tags',
+           '-b', 'certified-start', clean, work)   # only this history: other branches are the caller's
         sh('git', '-C', work, 'remote', 'remove', 'origin')
         rec = recorder.Recorder(os.path.join(sockdir, 'api.sock'), recdir, token, connect)
         threading.Thread(target=rec.serve_forever, daemon=True).start()
@@ -155,7 +181,7 @@ def run(base, prompt, model, out, token, session=None, session_id=None, timeout=
         git(clean, 'read-tree', start, worktree=tree)
         git(clean, 'add', '-A', worktree=tree)
         result_tree = git(clean, 'write-tree', worktree=tree).decode().strip()
-        patch = git(clean, 'diff', '--binary', '--no-ext-diff', '--no-textconv', start_tree, result_tree)
+        patch = git(clean, 'diff', '--binary', '--no-ext-diff', '--no-textconv', origin_tree, result_tree)
         version = json.loads(read(os.path.join(HERE, 'image', 'package.json')))['dependencies']
     def save(name, data):
         with open(os.path.join(out, name), 'wb') as f: f.write(data)
@@ -163,7 +189,8 @@ def run(base, prompt, model, out, token, session=None, session_id=None, timeout=
     statement = {
         'version': 1, 'agent': version, 'image': image, 'model': model, 'api_host': recorder.API_HOST,
         'prompt': prompt.decode('utf-8'), 'exit_code': code, 'timed_out': timed_out,
-        'start': {'commit': start, 'tree': start_tree},
+        'origin': {'commit': origin, 'tree': origin_tree}, 'start': {'tree': start_tree},
+        'previous_statement_sha256': prev_sha,
         'result': {'tree': result_tree, 'patch_sha256': save('result.patch', patch)},
         'session': {'id': sid, 'resumed_from_sha256': sha256(session) if session is not None else None,
                     'sha256': save('session.jsonl', new_session) if new_session else None},
@@ -179,13 +206,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', required=True); ap.add_argument('--prompt', required=True)
     ap.add_argument('--model', default='haiku'); ap.add_argument('--out', required=True)
-    ap.add_argument('--resume'); ap.add_argument('--session')
+    ap.add_argument('--previous')
     a = ap.parse_args()
     token = os.environ.pop('CLAUDE_CODE_OAUTH_TOKEN', '').strip()   # popped: no child process inherits it
     if len(token) < 20 or not re.fullmatch(r'[\x21-\x7e]+', token):
         raise SystemExit('CLAUDE_CODE_OAUTH_TOKEN is missing or malformed')
-    s, stdout, stderr = run(a.base, read(a.prompt), a.model, a.out, token,
-                            read(a.resume) if a.resume else None, a.session)
+    s, stdout, stderr = run(a.base, read(a.prompt), a.model, a.out, token, a.previous)
     print(f'exit={s["exit_code"]} exchanges={len(s["record"])} result={s["result"]["tree"]}')
     if s['exit_code'] != 0: raise SystemExit('the agent did not finish')
 

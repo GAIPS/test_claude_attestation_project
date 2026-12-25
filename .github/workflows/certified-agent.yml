@@ -1,11 +1,12 @@
 # One certified agent run. A contributor's repository calls this workflow with their own token; the
-# caller chooses the prompt and the model, nothing else. Values reach the shell only through env.
+# caller chooses the prompt, the model and which earlier run to continue, nothing else. Values reach the shell only through env.
 name: certified-agent
 on:
   workflow_call:
     inputs:
       prompt: { type: string, required: true }
       model: { type: string, default: haiku }
+      previous_run: { type: string, default: '' }
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: { required: true }
 permissions: {}
@@ -13,7 +14,7 @@ jobs:
   agent:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    permissions: { contents: read }
+    permissions: { contents: read, actions: read }
     outputs:
       statement_sha256: ${{ steps.run.outputs.statement_sha256 }}
     steps:
@@ -27,15 +28,20 @@ jobs:
       - name: The project (the caller's commit)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { path: base, fetch-depth: 0, persist-credentials: false }
+      - name: The run to continue (untrusted here; the verifier checks the whole chain)
+        if: inputs.previous_run != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: certified-run, path: previous, run-id: '${{ inputs.previous_run }}', github-token: '${{ github.token }}' }
       - name: Run the agent
         id: run
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PROMPT: ${{ inputs.prompt }}
           MODEL: ${{ inputs.model }}
+          PREVIOUS: ${{ inputs.previous_run && 'previous' || '' }}
         run: |
           printf '%s\n' "$PROMPT" > prompt.txt
-          python3 -I tools/runner/run.py --base base --prompt prompt.txt --model "$MODEL" --out out
+          python3 -I tools/runner/run.py --base base --prompt prompt.txt --model "$MODEL" --out out ${PREVIOUS:+--previous "$PREVIOUS"}
           echo "statement_sha256=$(sha256sum out/statement.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: certified-run, path: out, if-no-files-found: error }
@@ -55,7 +61,7 @@ jobs:
           jq -r '.record[] | "\(.sha256)  out/record/\(.file)"' out/statement.json | sha256sum --check --strict --quiet
           jq -r '"\(.result.patch_sha256)  out/result.patch"' out/statement.json | sha256sum --check --strict
           # Digests only: the attestation goes to a permanent public log.
-          jq '{version, model, agent, start, result, exchanges: (.record | length)}' out/statement.json > predicate.json
+          jq '{version, model, agent, origin, start, result, exchanges: (.record | length)}' out/statement.json > predicate.json
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: out/statement.json

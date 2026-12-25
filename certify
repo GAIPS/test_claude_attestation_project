@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""certify: contribute through a certified agent run, from your own fork and with your own login.
+
+  certify setup OWNER/PROJECT              fork it, turn Actions on, store your token as a secret of the fork
+  certify run "PROMPT" [--model M]         start a run and wait for it
+  certify run "PROMPT" --continue RUN      continue an earlier run (same session, same files)
+  certify pr RUN                           open the pull request with that run's result
+
+Needs `gh` (logged in) and git. The token goes from your terminal to GitHub's encrypted secrets through
+`gh secret set`; this script never reads it.
+"""
+import argparse, json, os, re, subprocess, sys, tempfile, time
+STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'certify.json')
+WORKFLOW, SECRET = 'certify.yml', 'CLAUDE_CODE_OAUTH_TOKEN'
+
+
+def sh(*a, **k): return subprocess.run(a, check=True, stdout=subprocess.PIPE, text=True, **k).stdout.strip()
+def load(): return json.load(open(STATE)) if os.path.exists(STATE) else {'runs': {}}
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, 'w') as f: json.dump(s, f, indent=1)
+
+
+def setup(a, s):
+    if not re.fullmatch(r'[\w.-]+/[\w.-]+', a.project): sys.exit('give the project as OWNER/NAME')
+    fork = a.fork or f'{sh("gh", "api", "user", "-q", ".login")}/{a.project.split("/")[1]}'
+    if not a.fork: sh('gh', 'repo', 'fork', a.project, '--clone=false')
+    sh('gh', 'api', '-X', 'PUT', f'repos/{fork}/actions/permissions', '-F', 'enabled=true', '-f', 'allowed_actions=all')
+    s.update(project=a.project, fork=fork); save(s)
+    if SECRET in sh('gh', 'secret', 'list', '-R', fork): print('The fork already has a token.')
+    else:
+        print('Run `claude setup-token` in another terminal and paste the token here. It is not shown.')
+        subprocess.run(['gh', 'secret', 'set', SECRET, '-R', fork], check=True)
+    print(f'Ready: {fork}')
+
+
+def run(a, s):
+    fork = s['fork']; last = lambda: json.loads(sh('gh', 'run', 'list', '-R', fork, '-w', WORKFLOW, '-L', '1', '--json', 'databaseId'))
+    before = (last() or [{'databaseId': 0}])[0]['databaseId']
+    if not a.cont and not a.no_sync: sh('gh', 'repo', 'sync', fork)
+    sh('gh', 'workflow', 'run', WORKFLOW, '-R', fork, '-f', f'prompt={a.prompt}', '-f', f'model={a.model}', '-f', f'previous_run={a.cont or ""}')
+    for _ in range(30):
+        time.sleep(2); r = last()
+        if r and r[0]['databaseId'] > before: break
+    else: sys.exit('the run did not start; look at the Actions tab of your fork')
+    rid = str(r[0]['databaseId']); s['runs'][rid] = {'previous': a.cont, 'prompt': a.prompt}; save(s)
+    print(f'https://github.com/{fork}/actions/runs/{rid}')
+    if subprocess.run(['gh', 'run', 'watch', rid, '-R', fork, '--exit-status', '--interval', '5'], stdout=subprocess.DEVNULL).returncode: sys.exit('the run failed')
+    with tempfile.TemporaryDirectory() as t:
+        sh('gh', 'run', 'download', rid, '-R', fork, '-n', 'certified-run', '-D', t)
+        print(sh('git', 'apply', '--stat', os.path.join(t, 'result.patch')) or 'no files changed')
+    print(f'Continue: certify run "..." --continue {rid}\nOpen the PR: certify pr {rid}')
+
+
+def pr(a, s):
+    chain, r = [], a.run
+    while r: chain.insert(0, r); r = (s['runs'].get(r) or {}).get('previous')
+    with tempfile.TemporaryDirectory() as t:
+        sh('gh', 'run', 'download', a.run, '-R', s['fork'], '-n', 'certified-run', '-D', t + '/run')
+        origin = json.load(open(t + '/run/statement.json'))['origin']['commit']; w = t + '/w'
+        sh('gh', 'repo', 'clone', s['fork'], w, '--', '-q'); git = lambda *x: sh('git', '-C', w, *x)
+        git('checkout', '-q', '-b', f'certified/{a.run}', origin); git('apply', '--index', '--binary', t + '/run/result.patch')
+        title = s['runs'].get(chain[0], {}).get('prompt', 'Certified change').splitlines()[0][:70]
+        git('commit', '-q', '-m', title); git('push', '-q', 'origin', f'certified/{a.run}')
+    if a.branch_only: return print(f'certified/{a.run} pushed; runs {",".join(chain)}')
+    print(sh('gh', 'pr', 'create', '-R', s['project'], '--head', f'{s["fork"].split("/")[0]}:certified/{a.run}', '--title', title,
+             '--body', f'Certified-Runs: {",".join(chain)}'))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sub = ap.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('setup'); p.add_argument('project'); p.add_argument('--fork', help='use this existing copy')
+    p = sub.add_parser('run'); p.add_argument('prompt'); p.add_argument('--model', default='haiku', choices=('haiku', 'sonnet', 'opus'))
+    p.add_argument('--continue', dest='cont', type=lambda x: str(int(x))); p.add_argument('--no-sync', action='store_true')
+    p = sub.add_parser('pr'); p.add_argument('run', type=lambda x: str(int(x))); p.add_argument('--branch-only', action='store_true')
+    a = ap.parse_args(); s = load()
+    if a.cmd != 'setup' and 'fork' not in s: sys.exit('run `certify setup OWNER/PROJECT` first')
+    {'setup': setup, 'run': run, 'pr': pr}[a.cmd](a, s)
+
+
+if __name__ == '__main__': main()

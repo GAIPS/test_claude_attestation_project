@@ -6,7 +6,7 @@ import run
 
 def go(script=None, api=None, files=None, **k):
     out = os.path.join(tempfile.mkdtemp(prefix='cadout-'), 'out')
-    s, so, se = run.run(make_repo(files or {'a.txt': 'one\n'}), b'do it', 'haiku', out, TOKEN, timeout=k.pop('timeout', 40),
+    s, so, se = run.run(k.pop('repo', None) or make_repo(files or {'a.txt': 'one\n'}), b'do it', 'haiku', out, TOKEN, timeout=k.pop('timeout', 40),
                         connect=(api or FakeAPI()).connect, command=['bash', '-c', script] if script else None, image=IMAGE, **k)
     return s, so.decode(), se.decode(), out, open(out + '/result.patch').read()
 
@@ -66,12 +66,14 @@ class ClaudeCode(unittest.TestCase):
             return sse([{'type': 'tool_use', 'id': f'toolu_{text.count(chr(34) + "tool_result" + chr(34)) + 1:04d}', 'name': 'Bash',
                          'input': {'command': 'echo model >> a.txt', 'description': 'append'}}], 'tool_use')
         api = FakeAPI(reply)
-        s, so, se, out, patch = go(api=api)
+        repo = make_repo({'a.txt': 'one\n'})
+        s, so, se, out, patch = go(api=api, repo=repo)
         self.assertEqual(s['exit_code'], 0, so + se); self.assertIn('+model', patch); self.assertTrue(s['record'])
         self.assertTrue(all(TOKEN in str(x[2]) for x in api.seen))
         n = len(api.seen)
-        s2, so, se, out2, _ = go(api=api, session=open(out + '/session.jsonl', 'rb').read(), session_id=s['session']['id'])
+        s2, so, se, out2, patch2 = go(api=api, repo=repo, previous=out)
         self.assertEqual(s2['exit_code'], 0, so + se); self.assertEqual(s2['session']['id'], s['session']['id'])
+        self.assertEqual(s2['start']['tree'], s['result']['tree']); self.assertEqual(patch2.count('+model'), 2)
         self.assertTrue(any(b'toolu_0001' in x[3] for x in api.seen[n:]), 'run 2 carries run 1 as history')
 
     def test_repo_settings_cannot_redirect_the_model(self):

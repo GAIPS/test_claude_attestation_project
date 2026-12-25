@@ -1,0 +1,44 @@
+# The project's check on a pull request. Reads the change as data: nothing from it is checked out or run.
+name: verify
+on:
+  pull_request_target: { types: [opened, synchronize, reopened, edited] }
+  workflow_dispatch:
+    inputs:
+      repo: { description: 'Contributor repository', type: string, required: true }
+      head: { description: 'Branch or commit there', type: string, required: true }
+      runs: { description: 'Run ids, oldest first', type: string, required: true }
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, pull-requests: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ inputs.repo || github.event.pull_request.head.repo.full_name }}
+      HEAD: ${{ inputs.head || github.event.pull_request.head.sha }}
+      RUNS: ${{ inputs.runs }}
+      BODY: ${{ github.event.pull_request.body }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: '${{ github.event.repository.default_branch }}', path: project, fetch-depth: 0, persist-credentials: false }
+      - name: Verify
+        run: |
+          [ -n "$RUNS" ] || RUNS=$(printf '%s' "$BODY" | tr -d '\r' | sed -n 's/^Certified-Runs: *\([0-9, ]*\)$/\1/p' | head -1)
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$HEAD" =~ ^[A-Za-z0-9_./-]+$ && "$HEAD" != -* && "$RUNS" =~ ^[0-9,\ ]*$ ]] || { echo "::error::bad input"; exit 1; }
+          git -C project fetch --quiet --no-tags "https://github.com/$REPO" "$HEAD"
+          head=$(git -C project rev-parse FETCH_HEAD)
+          dirs=()
+          for r in ${RUNS//,/ }; do gh run download "$r" -R "$REPO" -n certified-run -D "runs/$r" && dirs+=("runs/$r"); done
+          rc=0
+          python3 -I project/runner/verify.py --project project --upstream "origin/$BASE" --head "$head" \
+            --policy project/.github/certified-agent.json --repo "$REPO" "${dirs[@]:-none}" > report.md || rc=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"; cat report.md
+          if [ -n "$PR" ]; then
+            [ "$(wc -c < report.md)" -lt 60000 ] || { head -1 report.md; echo; echo "The full report is in the check's summary."; } > short.md
+            [ -f short.md ] && mv short.md report.md
+            gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file report.md
+          fi
+          exit $rc
