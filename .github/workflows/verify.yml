@@ -1,6 +1,5 @@
-# The project's check on a pull request: sets the commit status "certified" and posts the report.
-# Runs the default branch's version (workflow_run), which a pull request cannot change, and reads the
-# change as data: nothing from it is checked out or run.
+# Sets the commit status "certified" on pull requests and posts the report. Written by `certify init`.
+# workflow_run uses the default branch's version of this file, which a pull request cannot change.
 name: verify
 on:
   # Any workflow a pull request runs, not only pr.yml: a pull request can delete that one and bring its own.
@@ -15,45 +14,9 @@ concurrency: { group: 'verify-${{ github.event.workflow_run.head_sha || github.r
 jobs:
   verify:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-verify.yml@cc8a2f5f53db5048fae2b4afad9970797173f352
     permissions: { contents: read, pull-requests: write, statuses: write }
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ inputs.repo || github.event.workflow_run.head_repository.full_name }}
-      HEAD: ${{ inputs.head || github.event.workflow_run.head_sha }}
-      RUNS: ${{ inputs.runs }}
-      EVENT: ${{ github.event_name }}
-      BASE: ${{ github.event.repository.default_branch }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { ref: '${{ github.event.repository.default_branch }}', path: project, fetch-depth: 0, persist-credentials: false }
-      - name: Verify
-        run: |
-          PR=
-          if [ "$EVENT" = workflow_run ]; then
-            gh pr list -R "$GITHUB_REPOSITORY" --state open --base "$BASE" --limit 1000 --json number,headRefOid,headRepository,headRepositoryOwner,body > prs.json
-            jq --arg h "$HEAD" --arg r "$REPO" '[.[] | select(.headRefOid == $h and ((.headRepositoryOwner.login + "/" + .headRepository.name) | ascii_downcase) == ($r | ascii_downcase))][0]' prs.json > pr.json
-            PR=$(jq -r '.number // empty' pr.json)
-            [ -n "$PR" ] || { echo "no open pull request to $BASE has this commit"; exit 0; }
-            RUNS=$(jq -r '.body // ""' pr.json | tr -d '\r' | sed -n 's/^Certified-Runs: *\([0-9, ]*\)$/\1/p' | head -1)
-          fi
-          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$HEAD" =~ ^[A-Za-z0-9_./-]+$ && "$HEAD" != -* && "$RUNS" =~ ^[0-9,\ ]*$ ]] || { echo "::error::bad input"; exit 1; }
-          git -C project fetch --quiet --no-tags "https://github.com/$REPO" "$HEAD"
-          head=$(git -C project rev-parse FETCH_HEAD)
-          status() { [ -z "$PR" ] || gh api "repos/$GITHUB_REPOSITORY/statuses/$head" -f context=certified -f state="$1" -f description="$2" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent; }
-          status pending 'Checking the runs'
-          trap 'status error "The check itself failed"' ERR
-          dirs=()
-          for r in ${RUNS//,/ }; do gh run download "$r" -R "$REPO" -n certified-run -D "runs/$r" && dirs+=("runs/$r"); done
-          rc=0
-          python3 -I project/runner/verify.py --project project --upstream "origin/$BASE" --head "$head" \
-            --policy project/.github/certified-agent.json --repo "$REPO" "${dirs[@]:-none}" > report.md || rc=$?
-          cat report.md >> "$GITHUB_STEP_SUMMARY"; cat report.md
-          verdict=$(head -1 report.md | tr -d '*' | cut -c1-130)
-          if [ "$rc" = 0 ]; then status success "$verdict"; else status failure "${verdict:-The check itself failed}"; fi
-          if [ -n "$PR" ]; then
-            if [ "$(wc -c < report.md)" -ge 60000 ]; then { head -1 report.md; echo; echo "The full report is in the check's summary."; } > short.md; mv short.md report.md; fi
-            gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file report.md
-          fi
-          exit "$rc"
+    with:
+      repo: ${{ inputs.repo }}
+      head: ${{ inputs.head }}
+      runs: ${{ inputs.runs }}

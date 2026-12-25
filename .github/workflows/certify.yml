@@ -1,4 +1,4 @@
-# Contributors run this in their fork. The project keeps it, so the fork needs no edits.
+# Contributors run this in their fork (`certify run`). Written by `certify init`.
 name: certify
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
 permissions: {}
 jobs:
   run:
-    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@90eca7f39b1e457e1ef7054b03a1cbb1b6691c8a
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@cc8a2f5f53db5048fae2b4afad9970797173f352
     permissions: { contents: read, actions: read, id-token: write, attestations: write }
     with:
       prompt: ${{ inputs.prompt }}

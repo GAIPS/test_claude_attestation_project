@@ -1,5 +1,5 @@
 # Tells verify.yml that a pull request was opened or changed. Does nothing else and has no permissions:
-# this file is taken from the pull request, so nothing here can be trusted.
+# this file is taken from the pull request, so nothing here can be trusted. Written by `certify init`.
 name: pr
 on: { pull_request: { types: [opened, synchronize, reopened, edited] } }
 permissions: {}
