@@ -55,20 +55,22 @@ def parse_sse(text):
     return [out[i] for i in sorted(out)], model
 
 
-def as_history(b):
-    """The forms in which Claude Code sends a model's block back: unchanged, or for Bash without a leading
-    `cd` into the directory it is already in. Any other difference is a forgery."""
-    yield b
-    cmd = b.get('input', {}).get('command') if b.get('type') == 'tool_use' and b.get('name') == 'Bash' else None
-    if isinstance(cmd, str) and cmd.startswith(REDUNDANT_CD):
-        yield {**b, 'input': {**b['input'], 'command': cmd[len(REDUNDANT_CD):]}}
+def same_call(said, sent):
+    """Is this the model's tool call as Claude Code repeats it? It drops a leading `cd` into the directory it
+    is already in, and fills in options the model left out (false or null)."""
+    if said.get('name') != sent.get('name'): return False
+    a, b = dict(said.get('input') or {}), dict(sent.get('input') or {})
+    b = {k: v for k, v in b.items() if k in a or v not in (False, None)}
+    if said['name'] == 'Bash' and isinstance(a.get('command'), str) and a['command'] != b.get('command'):
+        a['command'] = a['command'].removeprefix(REDUNDANT_CD)
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def check_history(runs):
     """Every assistant block sent as history must be one the API returned earlier. In a resumed run every
-    earlier user block must have been sent in an earlier run: this catches turns planted in the session
-    file between runs. Returns (errors, review)."""
-    errors, review, said, texts, sent_before = [], [], set(), set(), set()
+    earlier user block must have been sent in an earlier run. (The session file itself cannot change between
+    runs: verify() compares its signed hashes.) Returns (errors, review)."""
+    errors, review, said, calls, texts, sent_before = [], [], set(), {}, set(), set()
     for n, r in enumerate(runs, 1):
         sent_now = set()
         for e in r['exchanges']:
@@ -79,13 +81,18 @@ def check_history(runs):
                 for b in blocks(m.get('content')):
                     if m.get('role') == 'assistant':
                         if b.get('type') == 'text' and (not b['text'].strip() or b['text'].strip() in texts): continue
-                        if canon(b) not in said: errors.append(f'run {n}, exchange {e["id"]}: history has an assistant block the model never sent: {canon(b)[:160]}')
+                        call = calls.get(b.get('id')) if b.get('type') == 'tool_use' else None
+                        if call and same_call(call, b): continue
+                        if call and call['name'] == b.get('name'):
+                            review.append(f'run {n}: a tool call was repeated to the model with other input. Model: {canon(call)[:600]} Repeated: {canon(b)[:600]}')
+                        elif canon(b) not in said: errors.append(f'run {n}, exchange {e["id"]}: history has an assistant block the model never sent: {canon(b)[:160]}')
                     else:
                         c = canon(b); sent_now.add(c)
                         if n > 1 and asked and i < asked[-1] and c not in sent_before:
                             review.append(f'run {n}: input in the history that no earlier run sent: {c[:600]}')
             for b in e['response']:
-                said.update(map(canon, as_history(b)))
+                said.add(canon(b))
+                if b.get('type') == 'tool_use': calls[b['id']] = b
                 if b.get('type') == 'text': texts.add(b['text'].strip())
         sent_before |= sent_now
     return list(dict.fromkeys(errors)), list(dict.fromkeys(review))
@@ -176,6 +183,7 @@ def verify(project, upstream, head, policy, repo, dirs, attestation=gh_attestati
         if not re.fullmatch('[0-9a-f]{40}', origin['commit']): raise ValueError('bad origin commit')
         if git(project, 'merge-base', '--is-ancestor', origin['commit'], upstream, ok=(0, 1, 128)).returncode:
             raise ValueError('the work does not start from a commit of the upstream branch')
+        session = None
         tree, prev = git(project, 'rev-parse', origin['commit'] + '^{tree}').stdout.decode().strip(), None
         for n, r in enumerate(runs, 1):
             s = r['statement']
@@ -183,6 +191,8 @@ def verify(project, upstream, head, policy, repo, dirs, attestation=gh_attestati
                 err(f'run {n}: another origin')
             if s['start']['tree'] != tree: err(f'run {n}: does not start from the previous certified result')
             if s['previous_statement_sha256'] != prev: err(f'run {n}: is not the continuation of the run before it')
+            if s['session']['resumed_from_sha256'] != session: err(f'run {n}: the session file was changed between runs')
+            session = s['session']['sha256']
             if s['exit_code'] != 0 or s['timed_out']: review(f'run {n}: the agent did not finish normally')
             if not any(s['prompt'].strip() in b.get('text', '') for e in r['exchanges'] for m in e['request'].get('messages') or []
                        if m.get('role') == 'user' for b in blocks(m.get('content'))): err(f'run {n}: the prompt never reached the model')
