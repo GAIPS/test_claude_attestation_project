@@ -2,8 +2,9 @@
 """certify: contribute through a certified agent run, from your own fork and with your own login.
 
   certify setup OWNER/PROJECT              fork it, turn Actions on, store your token as a secret of the fork
-  certify run "PROMPT" [--model M]         start a run and wait for it
+  certify run "PROMPT" [--model M] [--env E]   start a run and wait for it
   certify run "PROMPT" --continue RUN      continue an earlier run (same session, same files)
+  certify check [ENVIRONMENT]              maintainers: build the project's environments and run their tests
   certify pr RUN                           open the pull request with that run's result
 
 Needs `gh` (logged in) and git. The token goes from your terminal to GitHub's encrypted secrets through
@@ -38,7 +39,7 @@ def run(a, s):
     fork = s['fork']; last = lambda: json.loads(sh('gh', 'run', 'list', '-R', fork, '-w', WORKFLOW, '-L', '1', '--json', 'databaseId'))
     before = (last() or [{'databaseId': 0}])[0]['databaseId']
     if not a.cont and not a.no_sync: sh('gh', 'repo', 'sync', fork)
-    sh('gh', 'workflow', 'run', WORKFLOW, '-R', fork, '-f', f'prompt={a.prompt}', '-f', f'model={a.model}', '-f', f'previous_run={a.cont or ""}')
+    sh('gh', 'workflow', 'run', WORKFLOW, '-R', fork, '-f', f'prompt={a.prompt}', '-f', f'model={a.model}', '-f', f'environment={a.env}', '-f', f'previous_run={a.cont or ""}')
     for _ in range(30):
         time.sleep(2); r = last()
         if r and r[0]['databaseId'] > before: break
@@ -67,15 +68,24 @@ def pr(a, s):
              '--body', f'Certified-Runs: {",".join(chain)}'))
 
 
+def check(a, s):
+    top = sh('git', 'rev-parse', '--show-toplevel'); f = os.path.join(top, '.github', 'certified-agent.json')
+    names = [a.environment] if a.environment else list(json.load(open(f)).get('environments') or {'default': {}})
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'runner', 'run.py')
+    sys.exit(max(subprocess.run([sys.executable, tool, '--base', top, '--environment', n, '--check-environment']).returncode for n in names))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('setup'); p.add_argument('project'); p.add_argument('--fork', help='use this existing copy')
     p = sub.add_parser('run'); p.add_argument('prompt'); p.add_argument('--model', default='haiku', choices=('haiku', 'sonnet', 'opus'))
+    p.add_argument('--env', default='default')
     p.add_argument('--continue', dest='cont', type=lambda x: str(int(x))); p.add_argument('--no-sync', action='store_true')
     p = sub.add_parser('pr'); p.add_argument('run', type=lambda x: str(int(x))); p.add_argument('--branch-only', action='store_true')
+    p = sub.add_parser('check'); p.add_argument('environment', nargs='?')
     a = ap.parse_args(); s = load()
-    if a.cmd != 'setup' and 'fork' not in s: sys.exit('run `certify setup OWNER/PROJECT` first')
-    {'setup': setup, 'run': run, 'pr': pr}[a.cmd](a, s)
+    if a.cmd in ('run', 'pr') and 'fork' not in s: sys.exit('run `certify setup OWNER/PROJECT` first')
+    {'setup': setup, 'run': run, 'pr': pr, 'check': check}[a.cmd](a, s)
 
 
 if __name__ == '__main__': main()

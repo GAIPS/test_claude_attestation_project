@@ -1,0 +1,21 @@
+# In the contributor's repository: .github/workflows/certify.yml
+name: certify
+on:
+  workflow_dispatch:
+    inputs:
+      prompt: { description: 'What should the agent do?', required: true, type: string }
+      model: { type: choice, options: [haiku, sonnet, opus], default: haiku }
+      environment: { description: 'One of the environments in .github/certified-agent.json', type: string, default: default }
+      previous_run: { description: 'Continue this run (its id)', type: string, default: '' }
+permissions: {}
+jobs:
+  run:
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@main
+    permissions: { contents: read, actions: read, id-token: write, attestations: write }
+    with:
+      prompt: ${{ inputs.prompt }}
+      model: ${{ inputs.model }}
+      environment: ${{ inputs.environment }}
+      previous_run: ${{ inputs.previous_run }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

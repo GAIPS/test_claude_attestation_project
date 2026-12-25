@@ -5,7 +5,8 @@
 
 RUN_DIRs are the runs' outputs, oldest first. Nothing from the change is executed. Errors mean "not
 certified"; review items are things a person must read. Standard library, git and `gh` only.
-Policy: signer_workflow (owner/repo/path), signer_digests (commits of it), predicate_type, models (prefixes).
+Policy: signer_workflow (owner/repo/path), signer_digests (commits of it), predicate_type, models (prefixes),
+environments (each may have a test, which must pass on the final result), review_paths (always shown to a person).
 """
 import argparse, json, os, re, subprocess, sys, tempfile, unicodedata
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -162,7 +163,7 @@ def hidden(text):
 
 
 def verify(project, upstream, head, policy, repo, dirs, attestation=gh_attestation):
-    rep = {'errors': [], 'review': [], 'prompts': [], 'files': {}, 'runs': len(dirs), 'exchanges': 0, 'commands': 0}
+    rep = {'errors': [], 'review': [], 'prompts': [], 'files': {}, 'downloads': [], 'test': None, 'runs': len(dirs), 'exchanges': 0, 'commands': 0}
     err, review = rep['errors'].append, rep['review'].append
     try:
         if not dirs: raise ValueError('no certified runs')
@@ -190,6 +191,15 @@ def verify(project, upstream, head, policy, repo, dirs, attestation=gh_attestati
                 if not e['complete']: review(f'run {n}, exchange {e["id"]}: the response was cut')
             for h in hidden(s['prompt']): review(f'run {n}: the prompt contains {h}')
             tree, prev = s['result']['tree'], r['sha256']
+            envs = policy.get('environments') or {}
+            if s['environment']['name'] not in {'default', *envs}: err(f'run {n}: unknown environment {s["environment"]["name"]!r}')
+            rep['downloads'] += [d for d in s['downloads'] if d['status'] == 200 and not d['url'].startswith('https://pypi.org/simple/')
+                                 and (d['url'].endswith('.tgz') or 'registry.npmjs.org' not in d['url']) and not d['url'].endswith('.metadata')]
+            rep['test'] = s['test']
+            wanted = envs.get(s['environment']['name'], {}).get('test')
+            if n == len(runs) and wanted:
+                if not s['test'] or s['test']['command'] != wanted: err('the project\'s current tests did not run on the result; run again from the latest upstream commit')
+                elif s['test']['exit_code'] != 0: err('the project\'s tests fail on the result')
             rep['prompts'].append(s['prompt']); rep['exchanges'] += len(r['exchanges'])
             rep['commands'] += sum(b.get('type') == 'tool_use' and b.get('name') == 'Bash' for e in r['exchanges'] for b in e['response'])
         with tempfile.TemporaryDirectory() as t:
@@ -199,6 +209,7 @@ def verify(project, upstream, head, policy, repo, dirs, attestation=gh_attestati
         e, v = check_history(runs); rep['errors'] += e; rep['review'] += v
         rep['files'] = attribute(project, origin['commit'], head, runs)
         for f in rep['files']:
+            if any(f.startswith(p) for p in policy.get('review_paths') or []): review(f'changes {f}, which the project always reviews')
             if SENSITIVE.search(f): review(f'changes {f}, which can steer agents or CI')
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as e:
         err(str(e) or type(e).__name__)
@@ -218,6 +229,8 @@ def markdown(rep):
     for title, k in (('Errors', 'errors'), ('Read these', 'review')):
         if rep[k]: out += [f'**{title}**', fence('\n'.join(rep[k])), '']
     for i, p in enumerate(rep['prompts'], 1): out += [f'**Prompt {i}**', fence(p.strip()), '']
+    if rep['test']: out += [f'**Project tests:** {"passed" if rep["test"]["exit_code"] == 0 else "failed"}', '']
+    if rep['downloads']: out += ['**Packages downloaded during the runs**', fence('\n'.join(f'{d["url"].rsplit("/", 1)[-1]}  sha256:{d["sha256"]}' for d in rep['downloads'][:200])), '']
     if rep['files']:
         out += ['| File | Lines the model wrote | Lines a command produced |', '|---|---|---|']
         out += [f'| `{re.sub(r"[`|<>]", "?", f)}` | {c["model"]} | {c["command"]} |' for f, c in rep['files'].items()]

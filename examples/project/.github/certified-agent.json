@@ -1,0 +1,7 @@
+{
+ "environments": {
+  "default": { "dockerfile": ".github/certified-agent/python.Dockerfile", "packages": ["pypi"], "test": "python -m pytest -q python" },
+  "node": { "dockerfile": ".github/certified-agent/node.Dockerfile", "packages": ["npm"], "test": "node --test js/*.test.js" }
+ },
+ "review_paths": ["python/test_", "js/slug.test.js"]
+}
