@@ -1,6 +1,0 @@
-# Tells verify.yml that a pull request was opened or changed. Does nothing else and has no permissions:
-# this file is taken from the pull request, so nothing here can be trusted.
-name: pr
-on: { pull_request: { types: [opened, synchronize, reopened, edited] } }
-permissions: {}
-jobs: { notify: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [ { run: 'true' } ] } }
