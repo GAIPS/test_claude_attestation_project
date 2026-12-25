@@ -14,7 +14,7 @@ concurrency: { group: 'verify-${{ github.event.workflow_run.head_sha || github.r
 jobs:
   verify:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
-    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-verify.yml@cc8a2f5f53db5048fae2b4afad9970797173f352
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-verify.yml@ffee98ab4ee3c186ff77440c62ef182f43eaa322
     permissions: { contents: read, pull-requests: write, statuses: write }
     with:
       repo: ${{ inputs.repo }}

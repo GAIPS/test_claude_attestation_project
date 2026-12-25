@@ -10,7 +10,7 @@ on:
 permissions: {}
 jobs:
   run:
-    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@cc8a2f5f53db5048fae2b4afad9970797173f352
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@ffee98ab4ee3c186ff77440c62ef182f43eaa322
     permissions: { contents: read, actions: read, id-token: write, attestations: write }
     with:
       prompt: ${{ inputs.prompt }}

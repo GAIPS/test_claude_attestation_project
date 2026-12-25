@@ -1,8 +1,8 @@
 {
  "signer_workflow": "esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml",
  "signer_digests": [
-  "cc8a2f5f53db5048fae2b4afad9970797173f352",
-  "90eca7f39b1e457e1ef7054b03a1cbb1b6691c8a"
+  "ffee98ab4ee3c186ff77440c62ef182f43eaa322",
+  "cc8a2f5f53db5048fae2b4afad9970797173f352"
  ],
  "predicate_type": "https://github.com/esteveste/test_claude_attestation_public/session/v1",
  "models": [
