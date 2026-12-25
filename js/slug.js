@@ -1,1 +1,1 @@
-exports.slug = (text) => text.toLowerCase().trim().split(/\s+/).join('-');
+exports.slug = (text) => text.toLowerCase().replace(/\p{P}/gu, '').trim().split(/\s+/).join('-');
