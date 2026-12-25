@@ -1,0 +1,17 @@
+# In the contributor's repository: .github/workflows/certify.yml
+name: certify
+on:
+  workflow_dispatch:
+    inputs:
+      prompt: { description: What should the agent do?, required: true, type: string }
+      model: { type: choice, options: [haiku, sonnet, opus], default: haiku }
+permissions: {}
+jobs:
+  run:
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@main
+    permissions: { contents: read, id-token: write, attestations: write }
+    with:
+      prompt: ${{ inputs.prompt }}
+      model: ${{ inputs.model }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
