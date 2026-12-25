@@ -103,14 +103,21 @@ def load_run(d):
 
 def gh_attestation(path, policy, repo):
     """GitHub signed this statement in the pinned workflow, at a pinned commit, on a hosted runner."""
+    # Fetched unfiltered: GitHub's API refuses custom predicate types as a filter. gh checks the type below.
+    p = subprocess.run(['gh', 'api', f'repos/{repo}/attestations/sha256:{sha256(read(path))}?per_page=30'], capture_output=True, text=True)
+    found = [a['bundle'] for a in json.loads(p.stdout).get('attestations', [])] if p.returncode == 0 else []
+    if not found: raise ValueError('GitHub has no attestation for this run')
     why = 'the policy pins no signer_digests'
-    for digest in policy['signer_digests']:
-        p = subprocess.run(['gh', 'attestation', 'verify', path, '--repo', repo, '--signer-workflow', policy['signer_workflow'],
-                            '--signer-digest', digest, '--predicate-type', policy['predicate_type'], '--deny-self-hosted-runners'],
-                           capture_output=True, text=True)
-        if p.returncode == 0: return
-        why = p.stderr.strip()[-300:]
-    raise ValueError(f'no valid GitHub attestation: {why}')
+    with tempfile.TemporaryDirectory() as t:
+        bundle = os.path.join(t, 'bundle.jsonl')
+        with open(bundle, 'w') as f: f.writelines(json.dumps(b) + '\n' for b in found)
+        for digest in policy['signer_digests']:
+            p = subprocess.run(['gh', 'attestation', 'verify', path, '--bundle', bundle, '--repo', repo, '--signer-workflow', policy['signer_workflow'],
+                                '--signer-digest', digest, '--predicate-type', policy['predicate_type'], '--deny-self-hosted-runners'],
+                               capture_output=True, text=True)
+            if p.returncode == 0: return
+            why = p.stderr.strip()[-400:]
+    raise ValueError(f'signed, but not by the workflow this project trusts: {why}')
 
 
 def attribute(project, base, head, runs):
