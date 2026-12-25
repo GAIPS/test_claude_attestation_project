@@ -1,0 +1,6 @@
+{
+ "signer_workflow": "esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml",
+ "signer_digests": ["5736ca0799987aeac98456ee919f5d11b3cb0dc2"],
+ "predicate_type": "https://github.com/esteveste/test_claude_attestation_public/session/v1",
+ "models": ["claude-haiku-", "claude-sonnet-", "claude-opus-"]
+}

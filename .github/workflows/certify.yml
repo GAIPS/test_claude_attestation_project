@@ -1,0 +1,19 @@
+# Contributors run this in their fork. The project keeps it, so the fork needs no edits.
+name: certify
+on:
+  workflow_dispatch:
+    inputs:
+      prompt: { description: 'What should the agent do?', required: true, type: string }
+      model: { type: choice, options: [haiku, sonnet, opus], default: haiku }
+      previous_run: { description: 'Continue this run (its id)', type: string, default: '' }
+permissions: {}
+jobs:
+  run:
+    uses: esteveste/test_claude_attestation_public/.github/workflows/certified-agent.yml@5736ca0799987aeac98456ee919f5d11b3cb0dc2
+    permissions: { contents: read, actions: read, id-token: write, attestations: write }
+    with:
+      prompt: ${{ inputs.prompt }}
+      model: ${{ inputs.model }}
+      previous_run: ${{ inputs.previous_run }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
