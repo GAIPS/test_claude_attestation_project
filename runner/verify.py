@@ -13,6 +13,7 @@ from run import apply_tree, read, sha256  # noqa: E402
 
 SENSITIVE = re.compile(r'(^|/)(\.github|\.claude|\.git[a-z]+|\.husky)(/|$)|(^|/)(CLAUDE(\.local)?\.md|AGENTS\.md|\.mcp\.json)$')
 
+REDUNDANT_CD = 'cd /work/repo && '   # the agent's fixed working directory (run.py)
 
 def git(repo, *a, ok=(0,)):
     p = subprocess.run(['git', '-C', repo, *a], capture_output=True)
@@ -53,6 +54,15 @@ def parse_sse(text):
     return [out[i] for i in sorted(out)], model
 
 
+def as_history(b):
+    """The forms in which Claude Code sends a model's block back: unchanged, or for Bash without a leading
+    `cd` into the directory it is already in. Any other difference is a forgery."""
+    yield b
+    cmd = b.get('input', {}).get('command') if b.get('type') == 'tool_use' and b.get('name') == 'Bash' else None
+    if isinstance(cmd, str) and cmd.startswith(REDUNDANT_CD):
+        yield {**b, 'input': {**b['input'], 'command': cmd[len(REDUNDANT_CD):]}}
+
+
 def check_history(runs):
     """Every assistant block sent as history must be one the API returned earlier. In a resumed run every
     earlier user block must have been sent in an earlier run: this catches turns planted in the session
@@ -74,7 +84,7 @@ def check_history(runs):
                         if n > 1 and asked and i < asked[-1] and c not in sent_before:
                             review.append(f'run {n}: input in the history that no earlier run sent: {c[:600]}')
             for b in e['response']:
-                said.add(canon(b))
+                said.update(map(canon, as_history(b)))
                 if b.get('type') == 'text': texts.add(b['text'].strip())
         sent_before |= sent_now
     return list(dict.fromkeys(errors)), list(dict.fromkeys(review))
